@@ -1,0 +1,13 @@
+# 本机配置（含凭据），不入库
+config.json
+
+# 运行日志与状态
+anyrouter.log
+anyrouter.state
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
