@@ -246,8 +246,16 @@ Unregister-ScheduledTask -TaskName "AutoCheckin" -Confirm:$false
 - 升级自动清理：早期版本的 `AgentRouterAutoSignin` / `AnyRouterAutoSignin` 会被本脚本删掉，
   避免同一天被签两遍
 
-macOS / Linux：参照 `agentrouter-auto-signin.plist.example` 配 launchd，或写 cron，
-把执行命令换成 `python checkin.py silent`、间隔仍是 30 分钟即可。
+macOS：参照 `checkin.plist.example` 配 launchd（模板里已指向 `checkin.py silent`）。
+Linux cron：
+
+```cron
+@reboot      sleep 60 && cd /path/to/agentrouter-auto-signin && /usr/bin/python3 checkin.py silent
+13,43 * * * * cd /path/to/agentrouter-auto-signin && /usr/bin/python3 checkin.py silent
+```
+
+时区不用配：各站点「今天」的边界不同（AgentRouter 按北京时间，Any Router 按 UTC），
+由各自脚本按站点规则处理。
 
 ---
 

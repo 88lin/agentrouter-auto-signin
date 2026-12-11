@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+    多站点自动签到 · macOS launchd 模板
+
+    使用方法：
+
+      1. 记下 python3 的实际路径（务必以 which 的输出为准）：
+             which python3
+
+         注意：没装 Xcode Command Line Tools 时 /usr/bin/python3 只是个占位壳子，
+         命令行里跑会弹安装框，launchd 里跑则直接失败且错误只进 .err 文件。
+
+      2. 把本文件两处 /PATH/TO/agentrouter-auto-signin 改成仓库所在目录的绝对路径；
+         若上一步 which 的输出不是 /usr/bin/python3，把 ProgramArguments 第一项也替换掉。
+
+      3. 安装并加载：
+             mkdir -p ~/Library/LaunchAgents
+             cp checkin.plist.example ~/Library/LaunchAgents/checkin.plist
+             launchctl bootout gui/$(id -u)/checkin 2>/dev/null
+             launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/checkin.plist
+
+      4. 查看日志：汇总在 /tmp/checkin.out，分站明细在仓库的 logs/ 目录；
+         跑不起来时先看 /tmp/checkin.err。
+
+      5. 卸载：launchctl bootout gui/$(id -u)/checkin
+
+    提醒：脚本不要放在 ~/Documents、~/Desktop、~/Downloads 下——macOS 的隐私保护
+    （TCC）会拦截后台进程读取这些目录，报 Operation not permitted。
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>checkin</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>/PATH/TO/agentrouter-auto-signin/checkin.py</string>
+        <string>silent</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/PATH/TO/agentrouter-auto-signin</string>
+
+    <!-- 每 30 分钟跑一次（1800 秒）。看着很勤，其实不然：各站点脚本在 silent
+         模式下会读自己的状态文件，当天已了结就跳过、连站点都不碰；只有还没签成
+         才真的请求，等于失败每 30 分钟自动重试一次。
+
+         时区不用在这里配：各站点的「今天」边界不同（AgentRouter 按北京时间，
+         Any Router 按 UTC），由各自脚本按站点规则处理。 -->
+    <key>StartInterval</key>
+    <integer>1800</integer>
+
+    <!-- 登录时也跑一次：开机/登录后立刻补上，不用等下一个 30 分钟。
+         脚本幂等，当天已了结的站点会直接跳过。 -->
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/tmp/checkin.out</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/checkin.err</string>
+</dict>
+</plist>
