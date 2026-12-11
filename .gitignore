@@ -4,9 +4,10 @@ config.json
 checkin.log
 checkin.state
 *.log
-# Any Router 模块的状态文件与本地备份
 *.state
 *.bak
+# 统一入口的运行产物
+logs/
 
 # Python
 __pycache__/

@@ -1,9 +1,25 @@
 {
-  "base_url": "https://ps.air-outer.com",
-  "accounts": [
+  "sites": [
     {
-      "username": "your-email@example.com",
-      "password": "your-password"
+      "type": "agentrouter",
+      "enabled": true,
+      "accounts": [
+        {
+          "username": "your-email@example.com",
+          "password": "your-password"
+        }
+      ]
+    },
+    {
+      "type": "anyrouter",
+      "enabled": true,
+      "base_url": "https://anyrouter.top",
+      "accounts": [
+        {
+          "name": "主号",
+          "token": "在面板 /api/user/token 生成的个人访问令牌"
+        }
+      ]
     }
   ]
 }
