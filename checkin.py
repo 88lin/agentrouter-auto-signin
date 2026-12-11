@@ -41,9 +41,13 @@ SUMMARY_LOG_PATH = LOG_DIR / "checkin.log"
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 
-# 单站点子进程的超时上限（秒）。站点脚本自身还有 300 秒预算，这里留一倍余量，
-# 防止子进程因异常挂死把整个定时任务拖住。
-SITE_TIMEOUT_SECONDS = 600
+# 单站点子进程的超时上限（秒）。站点脚本自身有 300 秒预算，这里留 60 秒余量。
+SITE_TIMEOUT_SECONDS = 360
+
+# 整轮运行的总预算（秒），略小于计划任务的 ExecutionTimeLimit（15 分钟 = 900 秒）。
+# 站点数量多时不能简单用「单站超时 × 站点数」：5 个站点就是 1800 秒，任务会被
+# 系统强杀、连汇总都写不出来。所以按总预算均分，跑不完的站点如实标「预算耗尽」。
+TOTAL_TIMEOUT_SECONDS = 780
 
 # 站点注册表。新增站点的唯一改动点：
 #   1. 把脚本放进根目录
@@ -149,10 +153,16 @@ def load_config(path: Path | None = None) -> list[SiteConfig]:
             accounts = item.get("accounts")
             if accounts is not None and not isinstance(accounts, list):
                 raise ConfigError(f"{site_type} 的 accounts 必须是数组")
+            enabled_raw = item.get("enabled", True)
+            if not isinstance(enabled_raw, bool):
+                # 写成 "false" 字符串时 bool("false") 是 True，会静默把站点跑起来。
+                raise ConfigError(
+                    f"{site_type} 的 enabled 必须是 true 或 false（当前 {enabled_raw!r}）"
+                )
             sites.append(
                 SiteConfig(
                     type=site_type,
-                    enabled=bool(item.get("enabled", True)),
+                    enabled=enabled_raw,
                     accounts=accounts or [],
                     base_url=str(item.get("base_url") or "").strip(),
                 )
@@ -165,7 +175,17 @@ def load_config(path: Path | None = None) -> list[SiteConfig]:
             "配置里既没有 sites 也没有 accounts：请参考 config.example.json"
         )
 
+    if not sites:
+        raise ConfigError("sites 是空数组：至少配置一个站点")
+
+    # 同一站点配两次会共用同一份状态文件，后者覆盖前者，等于静默少跑一个。
+    seen: set[str] = set()
     for site in sites:
+        if site.type in seen:
+            raise ConfigError(
+                f"站点 {site.type} 重复配置：每个站点只能出现一次（状态与日志按站点共用）"
+            )
+        seen.add(site.type)
         if site.enabled and not site.accounts:
             raise ConfigError(f"{site.type} 已启用但没有配置 accounts")
 
@@ -224,7 +244,7 @@ def read_last_json(path: Path, from_line: int) -> dict[str, Any]:
     return {}
 
 
-def run_site(site: SiteConfig, mode: str) -> SiteResult:
+def run_site(site: SiteConfig, mode: str, timeout: int = SITE_TIMEOUT_SECONDS) -> SiteResult:
     """跑一个站点的脚本，把结果收敛成 SiteResult。"""
 
     meta = SITES[site.type]
@@ -249,14 +269,14 @@ def run_site(site: SiteConfig, mode: str) -> SiteResult:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=SITE_TIMEOUT_SECONDS,
+            timeout=timeout,
         )
         stdout = (completed.stdout or "").strip()
         stderr = (completed.stderr or "").strip()
         result.exit_code = completed.returncode
     except subprocess.TimeoutExpired:
         result.status = "failed"
-        result.detail = f"子进程超时（>{SITE_TIMEOUT_SECONDS} 秒）"
+        result.detail = f"子进程超时（>{timeout} 秒）"
         return result
     except OSError as exc:
         result.status = "failed"
@@ -303,6 +323,11 @@ def run_site(site: SiteConfig, mode: str) -> SiteResult:
 
     if result.exit_code == 0 and result.result_code in ("OK", ""):
         result.status = "ok"
+    elif result.exit_code == 1 and result.result_code == "PARTIAL":
+        # 站内多账号部分成功：既不是全好也不是全坏，单独归一类，
+        # 否则一个账号失败就会让整个站点在汇总里显示成「失败」。
+        result.status = "partial"
+        result.detail = result.report[:160]
     else:
         result.status = "failed"
         if not result.report:
@@ -322,37 +347,49 @@ def summarize(results: list[SiteResult], mode: str) -> tuple[str, str, int]:
     """汇总：返回 (结果码, 一句话报告, 退出码)。"""
 
     ok = [r for r in results if r.status in ("ok", "skipped")]
+    partial = [r for r in results if r.status == "partial"]
     failed = [r for r in results if r.status == "failed"]
-    total_balance = round(sum(r.balance_usd for r in ok), 2)
-    total_awarded = round(sum(r.awarded_usd for r in ok), 2)
+    done = ok + partial
+    total_balance = round(sum(r.balance_usd for r in done), 2)
+    total_awarded = round(sum(r.awarded_usd for r in done), 2)
+
+    def describe(items: list[SiteResult], limit: int = 3) -> str:
+        names = "、".join(f"{r.label}（{r.detail or r.report}）" for r in items[:limit])
+        if len(items) > limit:
+            names += f" 等 {len(items)} 个"
+        return names
 
     if mode == "diagnose":
         # 探测模式不查余额、不签到，汇报可达性，别套用签到那套措辞。
         if not failed:
             return "OK", f"{len(ok)}/{len(results)} 个站点全部可达", 0
-        names = "、".join(f"{r.label}（{r.detail or r.report}）" for r in failed[:3])
+        names = describe(failed)
         if ok:
             return "PARTIAL", f"{len(ok)}/{len(results)} 个站点可达，异常：{names}", 1
         return "FAIL", f"全部站点不可达：{names}", 2
 
-    if not failed:
+    if not failed and not partial:
         if total_awarded:
             report = (
-                f"{len(ok)} 个站点全部完成，本次获得 ${total_awarded:,.2f}，"
+                f"{len(done)} 个站点全部完成，本次获得 ${total_awarded:,.2f}，"
                 f"总余额 ${total_balance:,.2f}"
             )
         else:
             # 跳过时站点脚本不联网，拿不到余额；别报成 $0.00，那会被误读成额度清零。
             report = (
-                f"{len(ok)} 个站点今日均已了结，总余额 ${total_balance:,.2f}"
+                f"{len(done)} 个站点今日均已了结，总余额 ${total_balance:,.2f}"
                 if total_balance
-                else f"{len(ok)} 个站点今日均已了结"
+                else f"{len(done)} 个站点今日均已了结"
             )
         return "OK", report, 0
 
-    names = "、".join(f"{r.label}（{r.detail or r.report}）" for r in failed[:3])
-    if ok:
-        return "PARTIAL", f"{len(ok)}/{len(results)} 个站点成功，失败：{names}", 1
+    if not failed:
+        # 没有整站失败，但有站点只签上了一部分账号。
+        return "PARTIAL", f"{len(done)}/{len(results)} 个站点完成，部分账号失败：{describe(partial)}", 1
+
+    names = describe(failed + partial)
+    if done:
+        return "PARTIAL", f"{len(done)}/{len(results)} 个站点完成，失败：{names}", 1
     return "FAIL", f"全部站点失败：{names}", 2
 
 
@@ -390,7 +427,7 @@ def emit_summary(results: list[SiteResult], mode: str) -> int:
         except OSError as exc:
             print(f"写入汇总日志失败：{exc}", file=sys.stderr)
     else:
-        print(f"\n── 汇总 ──")
+        print("\n── 汇总 ──")
         print(line)
     return exit_code
 
@@ -470,7 +507,29 @@ def main(argv: list[str] | None = None) -> int:
         print(f"多站点签到 · {len(selected)} 个站点："
               + "、".join(s.label for s in selected))
 
-    results = [run_site(site, mode) for site in selected]
+    deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
+    results: list[SiteResult] = []
+    try:
+        for site in selected:
+            remaining = deadline - time.monotonic()
+            if remaining < 10:
+                skipped = SiteResult(
+                    type=site.type,
+                    label=site.label,
+                    status="failed",
+                    detail="本轮总时间预算已耗尽，该站点未执行",
+                )
+                results.append(skipped)
+                print(
+                    f"[{bjt_now()}] {site.label} 未执行：本轮总预算 {TOTAL_TIMEOUT_SECONDS}s 已耗尽",
+                    file=sys.stderr,
+                )
+                continue
+            results.append(run_site(site, mode, min(SITE_TIMEOUT_SECONDS, int(remaining))))
+    except KeyboardInterrupt:
+        # 手动运行时按 Ctrl+C：说清楚哪些站点没跑，别甩一段 traceback。
+        print("\n已中断：剩余站点未执行", file=sys.stderr)
+        return 130
     return emit_summary(results, mode)
 
 

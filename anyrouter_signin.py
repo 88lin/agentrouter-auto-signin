@@ -51,7 +51,7 @@ from typing import Any
 
 try:
     import requests
-    from requests import Response, Session
+    from requests import Response
 except ImportError:  # pragma: no cover - 只在依赖缺失时触发
     print(
         "缺少依赖，请先安装：python -m pip install requests",
@@ -287,7 +287,8 @@ def load_config(config_path: Path | None = None, require_accounts: bool = True) 
         raise ConfigError(f"base_url 必须使用 https://（当前为 {config.base_url!r}）")
     if require_accounts and not config.accounts:
         raise ConfigError(
-            "未配置任何账号：请在 config.json 的 accounts 里填写 token，或 username + password"
+            "未配置任何账号：多站点模式请用 python checkin.py 运行；单独运行本脚本时"
+            "需设置 ANYROUTER_ACCOUNTS_JSON（或在旧结构的 config.json 里配 accounts）"
         )
     if len(config.accounts) > MAX_ACCOUNTS:
         raise ConfigError(

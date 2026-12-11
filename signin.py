@@ -377,8 +377,8 @@ def load_config(config_path: Path | None = None) -> Config:
         raise ConfigError(f"base_url 必须使用 https://（当前为 {config.base_url!r}）")
     if not config.accounts:
         raise ConfigError(
-            "未配置任何账号：请在 config.json 的 accounts 里填写，"
-            "或设置 AGENTROUTER_ACCOUNTS / AGENTROUTER_ACCOUNTS_JSON"
+            "未配置任何账号：多站点模式请用 python checkin.py 运行；"
+            "单独运行本脚本时请设置 AGENTROUTER_ACCOUNTS / AGENTROUTER_ACCOUNTS_JSON"
         )
     if len(config.accounts) > MAX_ACCOUNTS:
         raise ConfigError(
